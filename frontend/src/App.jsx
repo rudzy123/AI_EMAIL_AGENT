@@ -14,6 +14,46 @@ function extractRecipientHint(taskText) {
   return match ? `${match[1].toLowerCase()}@example.com` : "";
 }
 
+function formatDueDate(isoDate) {
+  const date = new Date(`${isoDate}T00:00:00`);
+  return new Intl.DateTimeFormat("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  }).format(date);
+}
+
+function Spinner({ label }) {
+  return (
+    <span className="spinner-wrap" aria-hidden="true">
+      <span className="spinner" />
+      {label && <span className="spinner-label">{label}</span>}
+    </span>
+  );
+}
+
+function StatusMessage({ type, title, message, onDismiss }) {
+  return (
+    <div className={`alert ${type}`} role="alert" aria-live="polite">
+      <div className="alert-content">
+        <strong>{title}</strong>
+        <p>{message}</p>
+      </div>
+      {onDismiss && (
+        <button
+          type="button"
+          className="alert-dismiss"
+          onClick={onDismiss}
+          aria-label="Dismiss message"
+        >
+          ×
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [taskInput, setTaskInput] = useState("");
   const [tone, setTone] = useState("formal");
@@ -26,10 +66,14 @@ export default function App() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  async function handleParse(event) {
-    event.preventDefault();
+  function clearMessages() {
     setError("");
     setSuccess("");
+  }
+
+  async function handleParse(event) {
+    event.preventDefault();
+    clearMessages();
     setLoading(true);
 
     try {
@@ -40,11 +84,19 @@ export default function App() {
       setRecipient(
         result.email_draft ? extractRecipientHint(taskInput) : "",
       );
+
+      if (result.requires_confirmation) {
+        setSuccess(
+          "Task parsed and email draft generated. Review everything before sending.",
+        );
+      } else {
+        setSuccess("Task parsed successfully. No email action is required.");
+      }
     } catch (err) {
       setParsedTask(null);
       setEmailDraft(null);
       setRequiresConfirmation(false);
-      setError(err.message);
+      setError(err.message || "Unable to parse task. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -53,8 +105,7 @@ export default function App() {
   async function handleSend() {
     if (!emailDraft) return;
 
-    setError("");
-    setSuccess("");
+    clearMessages();
     setSending(true);
 
     try {
@@ -63,13 +114,22 @@ export default function App() {
         subject: emailDraft.subject,
         body: emailDraft.body,
       });
-      setSuccess(result.detail || "Email sent successfully.");
+      const detail = result.detail || "Email sent successfully.";
+      const reference = result.message_id
+        ? `${detail} Message ID: ${result.message_id}`
+        : detail;
+      setSuccess(reference);
     } catch (err) {
-      setError(err.message);
+      setError(
+        err.message ||
+          "Unable to send email. Check the recipient and Gmail authentication.",
+      );
     } finally {
       setSending(false);
     }
   }
+
+  const isBusy = loading || sending;
 
   return (
     <div className="page">
@@ -79,7 +139,24 @@ export default function App() {
       </header>
 
       <main className="layout">
-        <section className="card">
+        {error && (
+          <StatusMessage
+            type="error"
+            title="Something went wrong"
+            message={error}
+            onDismiss={clearMessages}
+          />
+        )}
+        {success && (
+          <StatusMessage
+            type="success"
+            title="Success"
+            message={success}
+            onDismiss={clearMessages}
+          />
+        )}
+
+        <section className={`card ${loading ? "card-loading" : ""}`}>
           <h2>Task Input</h2>
           <form onSubmit={handleParse} className="form">
             <label htmlFor="task-input">What do you need to do?</label>
@@ -90,6 +167,7 @@ export default function App() {
               placeholder="Remind John to submit report by Friday"
               rows={4}
               required
+              disabled={isBusy}
             />
 
             <label htmlFor="tone">Email tone</label>
@@ -97,6 +175,7 @@ export default function App() {
               id="tone"
               value={tone}
               onChange={(event) => setTone(event.target.value)}
+              disabled={isBusy}
             >
               {TONE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -105,23 +184,45 @@ export default function App() {
               ))}
             </select>
 
-            <button type="submit" disabled={loading || !taskInput.trim()}>
-              {loading ? "Parsing..." : "Parse Task"}
+            <button type="submit" disabled={isBusy || !taskInput.trim()}>
+              {loading ? (
+                <>
+                  <Spinner />
+                  Parsing task...
+                </>
+              ) : (
+                "Parse Task"
+              )}
             </button>
           </form>
+
+          {loading && (
+            <div className="loading-overlay" aria-live="polite">
+              <Spinner label="Analyzing your task..." />
+            </div>
+          )}
         </section>
 
         {parsedTask && (
           <section className="card">
             <h2>Parsed Task</h2>
+
+            {parsedTask.due_date ? (
+              <div className="due-date-highlight">
+                <span className="due-date-label">Detected due date</span>
+                <strong className="due-date-value">
+                  {formatDueDate(parsedTask.due_date)}
+                </strong>
+                <span className="due-date-meta">{parsedTask.due_date}</span>
+              </div>
+            ) : (
+              <div className="due-date-empty">No due date detected</div>
+            )}
+
             <dl className="details">
               <div>
                 <dt>Task</dt>
                 <dd>{parsedTask.task}</dd>
-              </div>
-              <div>
-                <dt>Due Date</dt>
-                <dd>{parsedTask.due_date || "None"}</dd>
               </div>
               <div>
                 <dt>Email Intent</dt>
@@ -131,8 +232,18 @@ export default function App() {
           </section>
         )}
 
+        {emailDraft && requiresConfirmation && (
+          <StatusMessage
+            type="warning"
+            title="Email will be sent"
+            message={`Confirming will send this email to ${
+              recipient.trim() || "the recipient you enter"
+            } via Gmail. Please review the draft carefully before proceeding.`}
+          />
+        )}
+
         {emailDraft && (
-          <section className="card">
+          <section className={`card ${sending ? "card-loading" : ""}`}>
             <h2>Email Draft</h2>
             <div className="field">
               <label htmlFor="recipient">To</label>
@@ -143,6 +254,7 @@ export default function App() {
                 onChange={(event) => setRecipient(event.target.value)}
                 placeholder="john@example.com"
                 required
+                disabled={isBusy}
               />
             </div>
             <div className="field">
@@ -154,6 +266,7 @@ export default function App() {
                 onChange={(event) =>
                   setEmailDraft({ ...emailDraft, subject: event.target.value })
                 }
+                disabled={isBusy}
               />
             </div>
             <div className="field">
@@ -165,6 +278,7 @@ export default function App() {
                   setEmailDraft({ ...emailDraft, body: event.target.value })
                 }
                 rows={10}
+                disabled={isBusy}
               />
             </div>
 
@@ -173,16 +287,26 @@ export default function App() {
                 type="button"
                 className="primary"
                 onClick={handleSend}
-                disabled={sending || !recipient.trim()}
+                disabled={isBusy || !recipient.trim()}
               >
-                {sending ? "Sending..." : "Confirm & Send"}
+                {sending ? (
+                  <>
+                    <Spinner />
+                    Sending email...
+                  </>
+                ) : (
+                  "Confirm & Send"
+                )}
               </button>
+            )}
+
+            {sending && (
+              <div className="loading-overlay" aria-live="polite">
+                <Spinner label="Sending via Gmail..." />
+              </div>
             )}
           </section>
         )}
-
-        {error && <div className="alert error">{error}</div>}
-        {success && <div className="alert success">{success}</div>}
       </main>
     </div>
   );
