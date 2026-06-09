@@ -81,7 +81,8 @@ pip install -r requirements.txt
 Place OAuth credentials at the project root (see below), then start the API:
 
 ```bash
-uvicorn app.main:app --reload
+uvicorn backend.main:app --reload
+# or: uvicorn app.main:app --reload
 ```
 
 API docs: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
